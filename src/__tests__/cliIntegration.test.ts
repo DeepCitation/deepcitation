@@ -10,14 +10,14 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const CLI = resolve(__dirname, "../../lib/cli.js");
 
 // Temp directory for test artifacts
-const TEST_DIR = join(tmpdir(), `dc-cli-test-${Date.now()}`);
+const TEST_DIR = mkdtempSync(join(tmpdir(), "dc-cli-test-"));
 
 interface RunResult {
   stdout: string;
@@ -29,7 +29,8 @@ function run(args: string[], opts?: { env?: Record<string, string>; cwd?: string
   const result = spawnSync("node", [CLI, ...args], {
     env: { ...process.env, ...(opts?.env ?? {}), NODE_NO_WARNINGS: "1" },
     timeout: 10000,
-    cwd: opts?.cwd,
+    // Keep relative CLI outputs and project settings private to each invocation.
+    cwd: opts?.cwd ?? mkdtempSync(join(TEST_DIR, "cwd-")),
     input: opts?.stdin,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -40,10 +41,6 @@ function run(args: string[], opts?: { env?: Record<string, string>; cwd?: string
     exitCode: result.status ?? 1,
   };
 }
-
-beforeAll(() => {
-  if (!existsSync(TEST_DIR)) mkdirSync(TEST_DIR, { recursive: true });
-});
 
 afterAll(() => {
   if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true, force: true });
