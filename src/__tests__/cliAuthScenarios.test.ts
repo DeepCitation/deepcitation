@@ -30,7 +30,13 @@ interface RunResult {
 
 function run(
   args: string[],
-  opts?: { env?: Record<string, string | undefined>; cwd?: string; stdin?: string; timeout?: number },
+  opts?: {
+    mockApi?: boolean;
+    env?: Record<string, string | undefined>;
+    cwd?: string;
+    stdin?: string;
+    timeout?: number;
+  },
 ): RunResult {
   // Build a stable subprocess env instead of copying the test runner's mutable
   // process.env wholesale. Bun runs files in one process, so earlier tests can
@@ -70,7 +76,8 @@ function run(
   }
   env.NODE_NO_WARNINGS = "1";
 
-  const result = spawnSync("node", [CLI, ...args], {
+  const preload = opts?.mockApi ? ["--require", resolve(__dirname, "fixtures/cliApi.cjs")] : [];
+  const result = spawnSync("node", [...preload, CLI, ...args], {
     env,
     timeout: opts?.timeout ?? 15000,
     cwd: opts?.cwd,
@@ -542,18 +549,17 @@ describe("non-TTY / agent environment login", () => {
     // DC_NO_BROWSER=1 silences the execFile inside openBrowser() (no window opens)
     // but does NOT block canStartBrowserAuth() when --browser is passed — the --browser
     // hard opt-in fires first and returns true before DC_NO_BROWSER is checked.
-    // With piped stdin (no TTY) the process hangs waiting for the callback: the absence
-    // of the non-interactive error message is what proves the --browser override worked.
+    // Complete the real callback wait through the supported terminal fallback.
     const r = run(["login", "--browser"], {
       env: { ...noAuthEnv(), CLAUDE_CODE: "1", DC_NO_BROWSER: "1" },
+      stdin: "sk-dc-stdinfallback012345\n",
       timeout: 2500,
     });
-    // If the non-interactive path fired, stderr would contain this.
     expect(r.stderr).not.toContain("Browser authentication is disabled or unavailable");
-    // The OAuth path prints this before waiting for the browser callback.
     expect(r.stderr).toContain("Opening browser");
-    // Process was killed by timeout (waiting for callback), not by process.exit(1).
-    expect(r.exitCode).not.toBe(1);
+    expect(r.stderr).toContain("Waiting for browser authentication");
+    expect(r.stderr).toContain("Credentials saved");
+    expect(r.exitCode).toBe(0);
   });
 
   it("Cowork environment shows domain setup instructions", () => {
@@ -610,18 +616,13 @@ describe("network error messages with auth", () => {
   // fails due to network issues. We verify the error messages are helpful.
 
   it("prepare with unreachable API shows network error", () => {
-    // Use a key that passes format validation but point to nonexistent host
     const r = run(["prepare", "https://example.com"], {
-      env: {
-        DEEPCITATION_API_KEY: "sk-dc-valid-format-fake-key",
-        // Override API URL to force network failure
-        DC_API_URL: "https://nonexistent.invalid",
-      },
+      mockApi: true,
+      env: { DEEPCITATION_API_KEY: "sk-dc-valid-format-fake-key" },
     });
-    // This should fail with a network error (not an auth error)
     expect(r.exitCode).toBe(1);
-    // Error should mention network, not auth
-    expect(r.stderr).toContain("Error:");
+    expect(r.stderr).toContain("Network error:");
+    expect(r.stderr).toContain("ENOTFOUND fixture.invalid");
   });
 
   it("proxy detection is logged to stderr when HTTPS_PROXY set", () => {
@@ -778,9 +779,9 @@ describe("skill/agent auth lifecycle", () => {
     expect(s2.stdout).toContain("Authenticated");
 
     // 4. Agent tries prepare (will fail at API, but auth should pass)
-    const prep = run(["prepare", "https://example.com/doc"], { env, cwd });
+    const prep = run(["prepare", "https://example.com/doc"], { mockApi: true, env, cwd });
     expect(prep.exitCode).toBe(1);
-    // Should NOT say "action needed" — auth passed, it's a network/API error
+    expect(prep.stderr).toContain("Fixture rejected URL");
     expect(prep.stderr).not.toContain("action needed");
 
     // 5. Agent logs out
@@ -802,10 +803,12 @@ describe("skill/agent auth lifecycle", () => {
 
     // prepare should pass auth (fail at API level)
     const prep = run(["prepare", "https://example.com/doc"], {
+      mockApi: true,
       env: { DEEPCITATION_API_KEY: "sk-dc-agent-envvar-key-123" },
       cwd,
     });
     expect(prep.exitCode).toBe(1);
+    expect(prep.stderr).toContain("Fixture rejected URL");
     expect(prep.stderr).not.toContain("action needed");
   });
 });
