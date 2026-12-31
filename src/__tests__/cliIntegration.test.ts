@@ -25,8 +25,12 @@ interface RunResult {
   exitCode: number;
 }
 
-function run(args: string[], opts?: { env?: Record<string, string>; cwd?: string; stdin?: string }): RunResult {
-  const result = spawnSync("node", [CLI, ...args], {
+function run(
+  args: string[],
+  opts?: { mockApi?: boolean; env?: Record<string, string>; cwd?: string; stdin?: string },
+): RunResult {
+  const preload = opts?.mockApi ? ["--require", resolve(__dirname, "fixtures/cliApi.cjs")] : [];
+  const result = spawnSync("node", [...preload, CLI, ...args], {
     env: { ...process.env, ...(opts?.env ?? {}), NODE_NO_WARNINGS: "1" },
     timeout: 10000,
     // Keep relative CLI outputs and project settings private to each invocation.
@@ -38,7 +42,7 @@ function run(args: string[], opts?: { env?: Record<string, string>; cwd?: string
   return {
     stdout: result.stdout?.toString() ?? "",
     stderr: result.stderr?.toString() ?? "",
-    exitCode: result.status ?? 1,
+    exitCode: result.status ?? -1,
   };
 }
 
@@ -605,16 +609,22 @@ describe("verify edge cases", () => {
 describe("prepare edge cases", () => {
   it("prepare with http:// URL shows plaintext warning", () => {
     const r = run(["prepare", "http://example.com/doc.pdf"], {
+      mockApi: true,
       env: { DEEPCITATION_API_KEY: "sk-dc-test12345678901234" },
     });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain("Fixture rejected URL");
     expect(r.stderr).toContain("http://");
     expect(r.stderr).toContain("plaintext");
   });
 
   it("prepare with http://localhost does NOT show plaintext warning", () => {
     const r = run(["prepare", "http://localhost:3000/doc.pdf"], {
+      mockApi: true,
       env: { DEEPCITATION_API_KEY: "sk-dc-test12345678901234" },
     });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain("Fixture rejected URL");
     expect(r.stderr).not.toContain("plaintext");
   });
 });
@@ -777,10 +787,12 @@ describe("verify --html edge cases", () => {
       htmlFile,
       `<html><body>[1] test</body></html>\n<<<CITATION_DATA>>>\n[{"n":1,"a":"att-1","r":"t","f":"test","k":"test","p":"page_number_1_index_0","l":[1]}]\n<<<END_CITATION_DATA>>>`,
     );
-    // Will fail at API call, but we check the warning appears before that
     const r = run(["verify", "--html", htmlFile, "--variant", "sidebar"], {
+      mockApi: true,
       env: { DEEPCITATION_API_KEY: "sk-dc-test12345678901234" },
     });
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr).toContain("Verified: 1/1 found");
     expect(r.stderr).toContain("--variant");
     expect(r.stderr).toContain("React");
   });
@@ -853,12 +865,13 @@ describe("verify --markdown output naming", () => {
       `# Report\n\nClaim [1].\n\n<<<CITATION_DATA>>>\n[{"n":1,"a":"att-1","r":"t","f":"claim","k":"Claim","p":"page_number_1_index_0","l":[1]}]\n<<<END_CITATION_DATA>>>`,
     );
 
-    // Will fail at API, but stderr shows the parsed citation count
-    // confirming the file was parsed and the pipeline reached the verify stage
     const r = run(["verify", "--markdown", mdFile], {
+      mockApi: true,
       env: { DEEPCITATION_API_KEY: "sk-dc-test12345678901234" },
     });
-    // Should parse the citation before failing at API
+    expect(r.exitCode).toBe(0);
     expect(r.stderr).toContain("1 citation");
+    expect(r.stderr).toContain("Verified: 1/1 found");
+    expect(existsSync(join(mdDir, "my-report-verified.html"))).toBe(true);
   });
 });
